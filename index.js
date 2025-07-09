@@ -1,7 +1,15 @@
 const express = require('express');
 const cors = require('cors');
 const { MongoClient, ObjectId } = require('mongodb');
+const jwt = require('jsonwebtoken');
+const admin = require('firebase-admin');
 require('dotenv').config();
+
+// Initialize Firebase Admin SDK
+const serviceAccount = JSON.parse(process.env.FIREBASE_SERVICE_ACCOUNT_JSON);
+admin.initializeApp({
+    credential: admin.credential.cert(serviceAccount)
+});
 
 // Initialize Stripe with proper error handling
 let stripe;
@@ -42,6 +50,246 @@ async function run() {
         const petCollection = db.collection('petList');
         const donationCollection = db.collection('donationList');
         const donationRecordsCollection = db.collection('donationRecords');
+        const usersCollection = db.collection('users');
+
+        // JWT Authentication Middleware
+        const authenticateToken = (req, res, next) => {
+            const authHeader = req.headers['authorization'];
+            const token = authHeader && authHeader.split(' ')[1];
+
+            if (!token) {
+                return res.status(401).json({ error: 'Access token required' });
+            }
+
+            jwt.verify(token, process.env.JWT_SECRET, (err, user) => {
+                if (err) {
+                    return res.status(403).json({ error: 'Invalid or expired token' });
+                }
+                req.user = user;
+                next();
+            });
+        };
+
+        // Admin middleware
+        const requireAdmin = async (req, res, next) => {
+            try {
+                const user = await usersCollection.findOne({ uid: req.user.uid });
+                if (!user || user.role !== 'admin') {
+                    return res.status(403).json({ error: 'Admin access required' });
+                }
+                next();
+            } catch (error) {
+                res.status(500).json({ error: 'Error checking admin status' });
+            }
+        };
+
+        // ===============================
+        // AUTHENTICATION ROUTES
+        // ===============================
+
+        // Save user to database and issue JWT
+        app.post('/auth/save-user', async (req, res) => {
+            try {
+                const { uid, email, displayName, photoURL, provider, isFirstTime } = req.body;
+
+                // Check if user already exists
+                let user = await usersCollection.findOne({ uid });
+
+                if (!user) {
+                    // Create new user with default role
+                    user = {
+                        uid,
+                        email,
+                        displayName: displayName || '',
+                        photoURL: photoURL || '',
+                        provider,
+                        role: 'user', // Default role
+                        isFirstTime: true,
+                        createdAt: new Date(),
+                        updatedAt: new Date()
+                    };
+
+                    await usersCollection.insertOne(user);
+                    console.log(`✅ New user created: ${email}`);
+                } else {
+                    // Update existing user info if needed
+                    const updateData = {
+                        updatedAt: new Date()
+                    };
+
+                    // Update display name if provided and different
+                    if (displayName && displayName !== user.displayName) {
+                        updateData.displayName = displayName;
+                    }
+
+                    // Update photo URL if provided and different
+                    if (photoURL && photoURL !== user.photoURL) {
+                        updateData.photoURL = photoURL;
+                    }
+
+                    // Only update if there are changes
+                    if (Object.keys(updateData).length > 1) { // More than just updatedAt
+                        await usersCollection.updateOne(
+                            { uid },
+                            { $set: updateData }
+                        );
+                    }
+
+                    // Mark that this is not the first time if user already exists
+                    user.isFirstTime = false;
+                }
+
+                // Generate JWT token
+                const token = jwt.sign(
+                    { uid, email, role: user.role },
+                    process.env.JWT_SECRET,
+                    { expiresIn: '7d' }
+                );
+
+                res.json({
+                    success: true,
+                    access_token: token,
+                    isFirstTime: user.isFirstTime,
+                    user: {
+                        uid,
+                        email,
+                        displayName: user.displayName,
+                        photoURL: user.photoURL,
+                        role: user.role
+                    }
+                });
+
+            } catch (error) {
+                console.error('❌ Error saving user:', error);
+                res.status(500).json({ error: 'Error saving user to database' });
+            }
+        });
+
+        // Get user profile
+        app.get('/auth/profile', authenticateToken, async (req, res) => {
+            try {
+                const user = await usersCollection.findOne({ uid: req.user.uid });
+                if (!user) {
+                    return res.status(404).json({ error: 'User not found' });
+                }
+
+                res.json({
+                    uid: user.uid,
+                    email: user.email,
+                    displayName: user.displayName,
+                    photoURL: user.photoURL,
+                    role: user.role,
+                    createdAt: user.createdAt
+                });
+            } catch (error) {
+                console.error('❌ Error fetching user profile:', error);
+                res.status(500).json({ error: 'Error fetching user profile' });
+            }
+        });
+
+        // Get all users (Admin only)
+        app.get('/auth/users', authenticateToken, requireAdmin, async (req, res) => {
+            try {
+                const users = await usersCollection.find({}, { 
+                    projection: { 
+                        uid: 1, 
+                        email: 1, 
+                        displayName: 1, 
+                        photoURL: 1, 
+                        role: 1, 
+                        createdAt: 1 
+                    } 
+                }).toArray();
+
+                res.json(users);
+            } catch (error) {
+                console.error('❌ Error fetching users:', error);
+                res.status(500).json({ error: 'Error fetching users' });
+            }
+        });
+
+        // Promote user to admin (Admin only)
+        app.patch('/auth/users/:uid/promote', authenticateToken, requireAdmin, async (req, res) => {
+            try {
+                const { uid } = req.params;
+                
+                const result = await usersCollection.updateOne(
+                    { uid },
+                    { 
+                        $set: { 
+                            role: 'admin',
+                            updatedAt: new Date()
+                        } 
+                    }
+                );
+
+                if (result.matchedCount === 0) {
+                    return res.status(404).json({ error: 'User not found' });
+                }
+
+                res.json({ success: true, message: 'User promoted to admin successfully' });
+            } catch (error) {
+                console.error('❌ Error promoting user:', error);
+                res.status(500).json({ error: 'Error promoting user' });
+            }
+        });
+
+        // Demote admin to user (Admin only)
+        app.patch('/auth/users/:uid/demote', authenticateToken, requireAdmin, async (req, res) => {
+            try {
+                const { uid } = req.params;
+                
+                // Prevent demoting yourself
+                if (uid === req.user.uid) {
+                    return res.status(400).json({ error: 'Cannot demote yourself' });
+                }
+                
+                const result = await usersCollection.updateOne(
+                    { uid },
+                    { 
+                        $set: { 
+                            role: 'user',
+                            updatedAt: new Date()
+                        } 
+                    }
+                );
+
+                if (result.matchedCount === 0) {
+                    return res.status(404).json({ error: 'User not found' });
+                }
+
+                res.json({ success: true, message: 'User demoted to regular user successfully' });
+            } catch (error) {
+                console.error('❌ Error demoting user:', error);
+                res.status(500).json({ error: 'Error demoting user' });
+            }
+        });
+
+        // Check if user exists in database
+        app.get('/auth/check-user/:uid', async (req, res) => {
+            try {
+                const { uid } = req.params;
+                
+                const user = await usersCollection.findOne({ uid });
+                
+                res.json({
+                    exists: !!user,
+                    user: user ? {
+                        uid: user.uid,
+                        email: user.email,
+                        displayName: user.displayName,
+                        role: user.role
+                    } : null
+                });
+            } catch (error) {
+                console.error('❌ Error checking user existence:', error);
+                res.status(500).json({ error: 'Error checking user existence' });
+            }
+        });
+
+        // ===============================
+        // EXISTING PET ROUTES
+        // ===============================
 
         // Api to get pet list according to category
         app.get('/pets', async (req, res) => {
