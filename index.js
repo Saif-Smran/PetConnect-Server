@@ -6,10 +6,19 @@ const admin = require('firebase-admin');
 require('dotenv').config();
 
 // Initialize Firebase Admin SDK
-const serviceAccount = JSON.parse(process.env.FIREBASE_SERVICE_ACCOUNT_JSON);
-admin.initializeApp({
-    credential: admin.credential.cert(serviceAccount)
-});
+try {
+    const serviceAccount = JSON.parse(process.env.FIREBASE_SERVICE_ACCOUNT_JSON);
+    console.log('🔥 Firebase Admin SDK initializing with project:', serviceAccount.project_id);
+
+    admin.initializeApp({
+        credential: admin.credential.cert(serviceAccount)
+    });
+
+    console.log('✅ Firebase Admin SDK initialized successfully');
+} catch (error) {
+    console.error('❌ Error initializing Firebase Admin SDK:', error);
+    process.exit(1);
+}
 
 // Initialize Stripe with proper error handling
 let stripe;
@@ -52,22 +61,69 @@ async function run() {
         const donationRecordsCollection = db.collection('donationRecords');
         const usersCollection = db.collection('users');
 
-        // JWT Authentication Middleware
-        const authenticateToken = (req, res, next) => {
+        // Firebase Authentication Middleware (moved inside run function)
+        const authenticateToken = async (req, res, next) => {
+            console.log('🔍 Authenticating request to:', req.method, req.path);
+            
             const authHeader = req.headers['authorization'];
             const token = authHeader && authHeader.split(' ')[1];
 
+            console.log('🔍 Auth attempt:', {
+                hasAuthHeader: !!authHeader,
+                tokenLength: token ? token.length : 0,
+                tokenPreview: token ? token.substring(0, 20) + '...' : 'none',
+                userAgent: req.headers['user-agent']
+            });
+
             if (!token) {
+                console.log('❌ No token provided');
                 return res.status(401).json({ error: 'Access token required' });
             }
 
-            jwt.verify(token, process.env.JWT_SECRET, (err, user) => {
-                if (err) {
-                    return res.status(403).json({ error: 'Invalid or expired token' });
-                }
-                req.user = user;
+            try {
+                // Verify Firebase ID token
+                console.log('🔐 Verifying Firebase token...');
+                const decodedToken = await admin.auth().verifyIdToken(token);
+                console.log('✅ Token verified successfully:', {
+                    uid: decodedToken.uid,
+                    email: decodedToken.email,
+                    name: decodedToken.name,
+                    aud: decodedToken.aud,
+                    iss: decodedToken.iss,
+                    auth_time: decodedToken.auth_time,
+                    exp: decodedToken.exp
+                });
+
+                // Get user from database to include role information
+                const user = await usersCollection.findOne({ uid: decodedToken.uid });
+                console.log('👤 User from database:', user ? {
+                    uid: user.uid,
+                    email: user.email,
+                    role: user.role,
+                    displayName: user.displayName
+                } : 'not found');
+
+                req.user = {
+                    uid: decodedToken.uid,
+                    email: decodedToken.email,
+                    displayName: user?.displayName || decodedToken.name || decodedToken.email,
+                    role: user?.role || 'user'
+                };
+
+                console.log('✅ Request user set:', req.user);
                 next();
-            });
+            } catch (error) {
+                console.error('❌ Error verifying Firebase token:', error.message);
+                console.error('❌ Full error:', error);
+                
+                // Check if it's a token expiration error
+                if (error.code === 'auth/id-token-expired') {
+                    console.log('🕐 Token expired');
+                    return res.status(401).json({ error: 'Token expired', code: 'TOKEN_EXPIRED' });
+                }
+                
+                return res.status(403).json({ error: 'Invalid or expired token' });
+            }
         };
 
         // Admin middleware
@@ -83,11 +139,13 @@ async function run() {
             }
         };
 
+
+
         // ===============================
         // AUTHENTICATION ROUTES
         // ===============================
 
-        // Save user to database and issue JWT
+        // Save user to database (no JWT needed - Firebase handles auth)
         app.post('/auth/save-user', async (req, res) => {
             try {
                 const { uid, email, displayName, photoURL, provider, isFirstTime } = req.body;
@@ -139,16 +197,8 @@ async function run() {
                     user.isFirstTime = false;
                 }
 
-                // Generate JWT token
-                const token = jwt.sign(
-                    { uid, email, role: user.role },
-                    process.env.JWT_SECRET,
-                    { expiresIn: '7d' }
-                );
-
                 res.json({
                     success: true,
-                    access_token: token,
                     isFirstTime: user.isFirstTime,
                     user: {
                         uid,
@@ -190,15 +240,15 @@ async function run() {
         // Get all users (Admin only)
         app.get('/auth/users', authenticateToken, requireAdmin, async (req, res) => {
             try {
-                const users = await usersCollection.find({}, { 
-                    projection: { 
-                        uid: 1, 
-                        email: 1, 
-                        displayName: 1, 
-                        photoURL: 1, 
-                        role: 1, 
-                        createdAt: 1 
-                    } 
+                const users = await usersCollection.find({}, {
+                    projection: {
+                        uid: 1,
+                        email: 1,
+                        displayName: 1,
+                        photoURL: 1,
+                        role: 1,
+                        createdAt: 1
+                    }
                 }).toArray();
 
                 res.json(users);
@@ -212,14 +262,14 @@ async function run() {
         app.patch('/auth/users/:uid/promote', authenticateToken, requireAdmin, async (req, res) => {
             try {
                 const { uid } = req.params;
-                
+
                 const result = await usersCollection.updateOne(
                     { uid },
-                    { 
-                        $set: { 
+                    {
+                        $set: {
                             role: 'admin',
                             updatedAt: new Date()
-                        } 
+                        }
                     }
                 );
 
@@ -238,19 +288,19 @@ async function run() {
         app.patch('/auth/users/:uid/demote', authenticateToken, requireAdmin, async (req, res) => {
             try {
                 const { uid } = req.params;
-                
+
                 // Prevent demoting yourself
                 if (uid === req.user.uid) {
                     return res.status(400).json({ error: 'Cannot demote yourself' });
                 }
-                
+
                 const result = await usersCollection.updateOne(
                     { uid },
-                    { 
-                        $set: { 
+                    {
+                        $set: {
                             role: 'user',
                             updatedAt: new Date()
-                        } 
+                        }
                     }
                 );
 
@@ -269,9 +319,9 @@ async function run() {
         app.get('/auth/check-user/:uid', async (req, res) => {
             try {
                 const { uid } = req.params;
-                
+
                 const user = await usersCollection.findOne({ uid });
-                
+
                 res.json({
                     exists: !!user,
                     user: user ? {
@@ -291,6 +341,57 @@ async function run() {
         // EXISTING PET ROUTES
         // ===============================
 
+        // Add new pet (Protected)
+        app.post('/pets', authenticateToken, async (req, res) => {
+            try {
+                const {
+                    petName,
+                    petAge,
+                    petCategory,
+                    petLocation,
+                    shortDescription,
+                    longDescription,
+                    petImage
+                } = req.body;
+                console.log(`Received pet data: ${JSON.stringify(req.body)}`);
+
+                // Validate required fields
+                if (!petName || !petAge || !petCategory || !petLocation || !shortDescription || !longDescription || !petImage) {
+                    return res.status(400).json({ error: 'All fields are required.' });
+                }
+
+                // Get user info from JWT
+                const addedBy = req.user.uid;
+                const addedByEmail = req.user.email;
+                const addedByName = req.user.displayName || req.user.email;
+
+                const newPet = {
+                    petName,
+                    petAge: parseInt(petAge),
+                    petCategory,
+                    petLocation,
+                    shortDescription,
+                    longDescription,
+                    petImage,
+                    addedBy,
+                    addedByEmail,
+                    addedByName,
+                    dateAdded: new Date(),
+                    adopted: false
+                };
+
+                const result = await petCollection.insertOne(newPet);
+                if (result.insertedId) {
+                    res.status(201).json({ message: 'Pet added successfully', pet: { ...newPet, _id: result.insertedId } });
+                } else {
+                    res.status(500).json({ error: 'Failed to add pet' });
+                }
+            } catch (error) {
+                console.error('❌ Error adding pet:', error);
+                res.status(500).json({ error: 'Internal server error' });
+            }
+        });
+
         // Api to get pet list according to category
         app.get('/pets', async (req, res) => {
             const { category } = req.query;
@@ -299,33 +400,139 @@ async function run() {
 
             try {
                 const filter = {};
-                if (category) filter.category = category;
+                if (category) {
+                    // Support both old and new field names for backward compatibility
+                    filter.$or = [
+                        { petCategory: new RegExp(`^${category}$`, 'i') }, // New field name
+                        { category: new RegExp(`^${category}$`, 'i') }     // Old field name
+                    ];
+                }
 
-                let cursor = petCollection.find(filter).sort({ date: -1 });
+                console.log('🔍 Pets filter:', JSON.stringify(filter, null, 2));
+
+                let cursor = petCollection.find(filter).sort({ dateAdded: -1 });
 
                 if (skip > 0) cursor = cursor.skip(skip);
                 if (limit > 0) cursor = cursor.limit(limit);
 
                 const pets = await cursor.toArray();
-                res.json(pets);
+                console.log(`📊 Found ${pets.length} pets with filter:`, JSON.stringify(filter, null, 2));
+                
+                // Transform old pets to new format for consistency
+                const transformedPets = pets.map(pet => ({
+                    ...pet,
+                    // Ensure all pets have the new field names
+                    petName: pet.petName || pet.name,
+                    petImage: pet.petImage || pet.image,
+                    petCategory: pet.petCategory || pet.category,
+                    petLocation: pet.petLocation || pet.location,
+                    petAge: pet.petAge || pet.age,
+                    shortDescription: pet.shortDescription || pet.descriptionShort || pet.description,
+                    longDescription: pet.longDescription || pet.descriptionLong || pet.description
+                }));
+                
+                res.json(transformedPets);
             } catch (error) {
                 console.error('❌ Error fetching pets:', error);
                 res.status(500).json({ error: 'Internal server error' });
             }
         });
 
-        // Api to get pet details by id
+        // API to get pet list by email (Protected) - MOVED BEFORE /pets/:id
+        app.get('/pets/my-pets', authenticateToken, async (req, res) => {
+            console.log('🔍 /pets/my-pets endpoint hit');
+            console.log('🔍 Request headers:', req.headers);
+            console.log('🔍 Authenticated user:', req.user);
+            console.log('🔍 Fetching pets for user:', req.user.email);
+            
+            const email = req.user.email;
+            try {
+                const pets = await petCollection.find({ addedByEmail: email }).toArray();
+                console.log('✅ Found pets:', pets.length);
+                console.log('✅ Pet data:', pets.map(p => ({ id: p._id, name: p.petName || p.name, email: p.addedByEmail })));
+                
+                // Transform old pets to new format for consistency
+                const transformedPets = pets.map(pet => ({
+                    ...pet,
+                    // Ensure all pets have the new field names
+                    petName: pet.petName || pet.name,
+                    petImage: pet.petImage || pet.image,
+                    petCategory: pet.petCategory || pet.category,
+                    petLocation: pet.petLocation || pet.location,
+                    petAge: pet.petAge || pet.age,
+                    shortDescription: pet.shortDescription || pet.descriptionShort || pet.description,
+                    longDescription: pet.longDescription || pet.descriptionLong || pet.description
+                }));
+                
+                res.json(transformedPets);
+            } catch (error) {
+                console.error('❌ Error fetching pets by email:', error);
+                res.status(500).json({ error: 'Internal server error' });
+            }
+        });
+
+        // API to get pet details by id
         app.get('/pets/:id', async (req, res) => {
             const id = req.params.id;
+            if (!ObjectId.isValid(id)) {
+                return res.status(400).json({ error: 'Invalid pet ID' });
+            }
             try {
                 const pet = await petCollection.findOne({ _id: new ObjectId(id) });
                 if (pet) {
-                    res.json(pet);
+                    // Transform old pet data to new format for consistency
+                    const transformedPet = {
+                        ...pet,
+                        // Ensure all pets have the new field names
+                        petName: pet.petName || pet.name,
+                        petImage: pet.petImage || pet.image,
+                        petCategory: pet.petCategory || pet.category,
+                        petLocation: pet.petLocation || pet.location,
+                        petAge: pet.petAge || pet.age,
+                        shortDescription: pet.shortDescription || pet.descriptionShort || pet.description,
+                        longDescription: pet.longDescription || pet.descriptionLong || pet.description
+                    };
+                    res.json(transformedPet);
                 } else {
                     res.status(404).json({ error: 'Pet not found' });
                 }
             } catch (error) {
                 console.error('❌ Error fetching pet:', error);
+                res.status(500).json({ error: 'Internal server error' });
+            }
+        });
+
+        // API to update pet details (Protected)
+        app.put('/pets/:id', authenticateToken, async (req, res) => {
+            const id = req.params.id;
+            const updates = req.body;
+
+            try {
+                const result = await petCollection.updateOne({ _id: new ObjectId(id), addedByEmail: req.user.email }, { $set: updates });
+                if (result.modifiedCount > 0) {
+                    res.json({ message: 'Pet updated successfully' });
+                } else {
+                    res.status(404).json({ error: 'Pet not found or not authorized' });
+                }
+            } catch (error) {
+                console.error('❌ Error updating pet:', error);
+                res.status(500).json({ error: 'Internal server error' });
+            }
+        });
+
+        // API to delete pet (Protected)
+        app.delete('/pets/:id', authenticateToken, async (req, res) => {
+            const id = req.params.id;
+
+            try {
+                const result = await petCollection.deleteOne({ _id: new ObjectId(id), addedByEmail: req.user.email });
+                if (result.deletedCount > 0) {
+                    res.json({ message: 'Pet deleted successfully' });
+                } else {
+                    res.status(404).json({ error: 'Pet not found or not authorized' });
+                }
+            } catch (error) {
+                console.error('❌ Error deleting pet:', error);
                 res.status(500).json({ error: 'Internal server error' });
             }
         });
@@ -360,10 +567,10 @@ async function run() {
                         .sort({ date: -1 })
                         .limit(10)
                         .toArray();
-                    
+
                     donation.recentDonations = recentDonations;
                     donation.donorsCount = recentDonations.length;
-                    
+
                     res.json(donation);
                 } else {
                     res.status(404).json({ error: 'Donation not found' });
@@ -379,14 +586,14 @@ async function run() {
             const currentId = req.params.id;
             try {
                 const recommendations = await donationCollection
-                    .find({ 
+                    .find({
                         _id: { $ne: new ObjectId(currentId) },
                         status: 'active'
                     })
                     .sort({ date: -1 })
                     .limit(3)
                     .toArray();
-                
+
                 res.json(recommendations);
             } catch (error) {
                 console.error('❌ Error fetching recommended donations:', error);
@@ -473,8 +680,8 @@ async function run() {
                 // Get donation details for each record
                 const donationsWithDetails = await Promise.all(
                     userDonations.map(async (record) => {
-                        const donation = await donationCollection.findOne({ 
-                            _id: new ObjectId(record.donationId) 
+                        const donation = await donationCollection.findOne({
+                            _id: new ObjectId(record.donationId)
                         });
                         return {
                             ...record,
@@ -561,6 +768,20 @@ async function run() {
                 console.error('❌ Error updating donation:', error);
                 res.status(500).json({ error: 'Internal server error' });
             }
+        });
+
+        // Test endpoint to verify client-server communication
+        app.get('/test-connection', (req, res) => {
+            console.log('🔍 Test connection endpoint hit');
+            res.json({ message: 'Connection successful', timestamp: new Date() });
+        });
+
+        // Test endpoint to verify token
+        app.get('/auth/test', authenticateToken, (req, res) => {
+            res.json({
+                message: 'Token is valid!',
+                user: req.user
+            });
         });
 
     } catch (error) {
