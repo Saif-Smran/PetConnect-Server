@@ -338,6 +338,230 @@ async function run() {
         });
 
         // ===============================
+        // DONATION CAMPAIGN ROUTES
+        // ===============================
+
+        // Create donation campaign (Protected)
+        app.post('/donation-campaigns', authenticateToken, async (req, res) => {
+            try {
+                const {
+                    petName,
+                    petImage,
+                    maxDonationAmount,
+                    lastDate,
+                    shortDescription,
+                    longDescription
+                } = req.body;
+
+                console.log('📝 Creating donation campaign:', { petName, maxDonationAmount, lastDate });
+
+                // Validate required fields
+                if (!petName || !petImage || !maxDonationAmount || !lastDate || !shortDescription || !longDescription) {
+                    return res.status(400).json({ error: 'All fields are required.' });
+                }
+
+                // Get user info from JWT
+                const createdBy = req.user.uid;
+                const createdByEmail = req.user.email;
+                const createdByName = req.user.displayName || req.user.email;
+
+                const newCampaign = {
+                    petName,
+                    petImage,
+                    maxDonationAmount: parseFloat(maxDonationAmount),
+                    lastDate: new Date(lastDate),
+                    shortDescription,
+                    longDescription,
+                    createdBy,
+                    createdByEmail,
+                    createdByName,
+                    createdAt: new Date(),
+                    raisedAmount: 0,
+                    status: 'active', // active, paused, completed, expired
+                    donationsCount: 0
+                };
+
+                const result = await donationCollection.insertOne(newCampaign);
+                if (result.insertedId) {
+                    res.status(201).json({ 
+                        message: 'Donation campaign created successfully', 
+                        campaign: { ...newCampaign, _id: result.insertedId } 
+                    });
+                } else {
+                    res.status(500).json({ error: 'Failed to create donation campaign' });
+                }
+            } catch (error) {
+                console.error('❌ Error creating donation campaign:', error);
+                res.status(500).json({ error: 'Internal server error' });
+            }
+        });
+
+        // Get donation campaigns by user (Protected)
+        app.get('/donation-campaigns/my-campaigns', authenticateToken, async (req, res) => {
+            try {
+                const campaigns = await donationCollection
+                    .find({ createdByEmail: req.user.email })
+                    .sort({ createdAt: -1 })
+                    .toArray();
+
+                console.log(`✅ Found ${campaigns.length} campaigns for user: ${req.user.email}`);
+                res.json(campaigns);
+            } catch (error) {
+                console.error('❌ Error fetching user campaigns:', error);
+                res.status(500).json({ error: 'Internal server error' });
+            }
+        });
+
+        // Get single donation campaign by ID
+        app.get('/donation-campaigns/:id', async (req, res) => {
+            try {
+                const { id } = req.params;
+                if (!ObjectId.isValid(id)) {
+                    return res.status(400).json({ error: 'Invalid campaign ID' });
+                }
+
+                const campaign = await donationCollection.findOne({ _id: new ObjectId(id) });
+                if (!campaign) {
+                    return res.status(404).json({ error: 'Campaign not found' });
+                }
+
+                // Get donation records for this campaign
+                const donations = await donationRecordsCollection
+                    .find({ donationId: id })
+                    .sort({ date: -1 })
+                    .toArray();
+
+                res.json({
+                    ...campaign,
+                    donations,
+                    donationsCount: donations.length
+                });
+            } catch (error) {
+                console.error('❌ Error fetching campaign:', error);
+                res.status(500).json({ error: 'Internal server error' });
+            }
+        });
+
+        // Update donation campaign (Protected)
+        app.put('/donation-campaigns/:id', authenticateToken, async (req, res) => {
+            try {
+                const { id } = req.params;
+                const updates = req.body;
+
+                if (!ObjectId.isValid(id)) {
+                    return res.status(400).json({ error: 'Invalid campaign ID' });
+                }
+
+                // Remove fields that shouldn't be updated
+                delete updates._id;
+                delete updates.createdBy;
+                delete updates.createdByEmail;
+                delete updates.createdAt;
+                delete updates.raisedAmount;
+                delete updates.donationsCount;
+
+                // Add updated timestamp
+                updates.updatedAt = new Date();
+
+                const result = await donationCollection.updateOne(
+                    { _id: new ObjectId(id), createdByEmail: req.user.email },
+                    { $set: updates }
+                );
+
+                if (result.matchedCount === 0) {
+                    return res.status(404).json({ error: 'Campaign not found or not authorized' });
+                }
+
+                if (result.modifiedCount > 0) {
+                    res.json({ message: 'Campaign updated successfully' });
+                } else {
+                    res.json({ message: 'No changes made' });
+                }
+            } catch (error) {
+                console.error('❌ Error updating campaign:', error);
+                res.status(500).json({ error: 'Internal server error' });
+            }
+        });
+
+        // Pause/Resume donation campaign (Protected)
+        app.patch('/donation-campaigns/:id/toggle-status', authenticateToken, async (req, res) => {
+            try {
+                const { id } = req.params;
+                
+                if (!ObjectId.isValid(id)) {
+                    return res.status(400).json({ error: 'Invalid campaign ID' });
+                }
+
+                // Find the campaign first
+                const campaign = await donationCollection.findOne({ 
+                    _id: new ObjectId(id), 
+                    createdByEmail: req.user.email 
+                });
+
+                if (!campaign) {
+                    return res.status(404).json({ error: 'Campaign not found or not authorized' });
+                }
+
+                // Toggle status between active and paused
+                const newStatus = campaign.status === 'active' ? 'paused' : 'active';
+                
+                const result = await donationCollection.updateOne(
+                    { _id: new ObjectId(id), createdByEmail: req.user.email },
+                    { 
+                        $set: { 
+                            status: newStatus,
+                            updatedAt: new Date()
+                        } 
+                    }
+                );
+
+                if (result.modifiedCount > 0) {
+                    res.json({ 
+                        message: `Campaign ${newStatus === 'active' ? 'resumed' : 'paused'} successfully`,
+                        status: newStatus
+                    });
+                } else {
+                    res.status(500).json({ error: 'Failed to update campaign status' });
+                }
+            } catch (error) {
+                console.error('❌ Error toggling campaign status:', error);
+                res.status(500).json({ error: 'Internal server error' });
+            }
+        });
+
+        // Get donations for a specific campaign (Protected)
+        app.get('/donation-campaigns/:id/donations', authenticateToken, async (req, res) => {
+            try {
+                const { id } = req.params;
+                
+                if (!ObjectId.isValid(id)) {
+                    return res.status(400).json({ error: 'Invalid campaign ID' });
+                }
+
+                // Verify user owns this campaign
+                const campaign = await donationCollection.findOne({ 
+                    _id: new ObjectId(id), 
+                    createdByEmail: req.user.email 
+                });
+
+                if (!campaign) {
+                    return res.status(404).json({ error: 'Campaign not found or not authorized' });
+                }
+
+                // Get donations for this campaign
+                const donations = await donationRecordsCollection
+                    .find({ donationId: id })
+                    .sort({ date: -1 })
+                    .toArray();
+
+                res.json(donations);
+            } catch (error) {
+                console.error('❌ Error fetching campaign donations:', error);
+                res.status(500).json({ error: 'Internal server error' });
+            }
+        });
+
+        // ===============================
         // EXISTING PET ROUTES
         // ===============================
 
@@ -549,7 +773,24 @@ async function run() {
                 if (limit > 0) cursor = cursor.limit(limit);
 
                 const donations = await cursor.toArray();
-                res.json(donations);
+                
+                // Transform old donations to new format for consistency
+                const transformedDonations = donations.map(donation => ({
+                    ...donation,
+                    // Ensure all donations have the new field names
+                    petName: donation.petName || donation.name,
+                    petImage: donation.petImage || donation.image,
+                    maxDonationAmount: donation.maxDonationAmount || donation.maxDonation,
+                    raisedAmount: donation.raisedAmount || donation.donatedAmount || 0,
+                    lastDate: donation.lastDate || donation.date,
+                    shortDescription: donation.shortDescription || donation.description,
+                    longDescription: donation.longDescription || donation.description,
+                    status: donation.status || 'active',
+                    donationsCount: donation.donationsCount || 0,
+                    createdAt: donation.createdAt || donation.date
+                }));
+                
+                res.json(transformedDonations);
             } catch (error) {
                 console.error('❌ Error fetching donations:', error);
                 res.status(500).json({ error: 'Internal server error' });
@@ -568,10 +809,24 @@ async function run() {
                         .limit(10)
                         .toArray();
 
-                    donation.recentDonations = recentDonations;
-                    donation.donorsCount = recentDonations.length;
+                    // Transform old donation to new format for consistency
+                    const transformedDonation = {
+                        ...donation,
+                        // Ensure all donations have the new field names
+                        petName: donation.petName || donation.name,
+                        petImage: donation.petImage || donation.image,
+                        maxDonationAmount: donation.maxDonationAmount || donation.maxDonation,
+                        raisedAmount: donation.raisedAmount || donation.donatedAmount || 0,
+                        lastDate: donation.lastDate || donation.date,
+                        shortDescription: donation.shortDescription || donation.description,
+                        longDescription: donation.longDescription || donation.description,
+                        status: donation.status || 'active',
+                        donationsCount: donation.donationsCount || recentDonations.length,
+                        createdAt: donation.createdAt || donation.date,
+                        recentDonations: recentDonations
+                    };
 
-                    res.json(donation);
+                    res.json(transformedDonation);
                 } else {
                     res.status(404).json({ error: 'Donation not found' });
                 }
@@ -643,10 +898,26 @@ async function run() {
                     return res.status(400).json({ error: 'Missing required fields' });
                 }
 
+                // Check if campaign exists and is active
+                const campaign = await donationCollection.findOne({ _id: new ObjectId(donationId) });
+                if (!campaign) {
+                    return res.status(404).json({ error: 'Campaign not found' });
+                }
+
+                if (campaign.status !== 'active') {
+                    return res.status(400).json({ error: 'Campaign is not active' });
+                }
+
+                // Check if campaign has expired
+                if (campaign.lastDate && new Date() > new Date(campaign.lastDate)) {
+                    return res.status(400).json({ error: 'Campaign has expired' });
+                }
+
                 // Record the donation
                 const donationRecord = {
                     donationId,
-                    amount,
+                    campaignId: donationId, // For backward compatibility
+                    amount: parseFloat(amount),
                     donorEmail,
                     donorName: donorName || donorEmail,
                     paymentIntentId,
@@ -655,11 +926,25 @@ async function run() {
 
                 await donationRecordsCollection.insertOne(donationRecord);
 
-                // Update the donation campaign's raised amount
-                await donationCollection.updateOne(
+                // Update the donation campaign's raised amount and count
+                const updateResult = await donationCollection.updateOne(
                     { _id: new ObjectId(donationId) },
-                    { $inc: { raised: amount } }
+                    { 
+                        $inc: { 
+                            raisedAmount: parseFloat(amount),
+                            donationsCount: 1
+                        }
+                    }
                 );
+
+                // Check if campaign goal is reached
+                const updatedCampaign = await donationCollection.findOne({ _id: new ObjectId(donationId) });
+                if (updatedCampaign && updatedCampaign.raisedAmount >= updatedCampaign.maxDonationAmount) {
+                    await donationCollection.updateOne(
+                        { _id: new ObjectId(donationId) },
+                        { $set: { status: 'completed' } }
+                    );
+                }
 
                 res.json({ message: 'Donation recorded successfully' });
             } catch (error) {
