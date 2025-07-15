@@ -562,6 +562,296 @@ async function run() {
         });
 
         // ===============================
+        // MY DONATIONS & ADOPTION REQUESTS
+        // ===============================
+
+        // Get user's donations (Protected)
+        app.get('/my-donations', authenticateToken, async (req, res) => {
+            try {
+                const userEmail = req.user.email;
+                console.log(`📊 Fetching donations for user: ${userEmail}`);
+
+                // Get donations made by this user
+                const userDonations = await donationRecordsCollection
+                    .find({ donorEmail: userEmail })
+                    .sort({ date: -1 })
+                    .toArray();
+
+                console.log(`✅ Found ${userDonations.length} donations for user: ${userEmail}`);
+
+                // Get campaign details for each donation
+                const donationsWithCampaigns = await Promise.all(
+                    userDonations.map(async (donation) => {
+                        const campaign = await donationCollection.findOne({
+                            _id: new ObjectId(donation.donationId)
+                        });
+                        
+                        return {
+                            ...donation,
+                            campaign: campaign ? {
+                                _id: campaign._id,
+                                title: campaign.title || campaign.petName,
+                                image: campaign.image || campaign.petImage,
+                                target: campaign.target || campaign.maxDonationAmount,
+                                raised: campaign.raised || campaign.raisedAmount,
+                                status: campaign.status,
+                                organizer: campaign.organizer || campaign.createdByName,
+                                creatorEmail: campaign.creatorEmail || campaign.createdByEmail,
+                                location: campaign.location,
+                                category: campaign.category,
+                                description: campaign.description,
+                                donorsCount: campaign.donorsCount || campaign.donationsCount || 0
+                            } : null
+                        };
+                    })
+                );
+
+                // Filter out donations where campaign doesn't exist
+                const validDonations = donationsWithCampaigns.filter(donation => donation.campaign);
+
+                res.json(validDonations);
+            } catch (error) {
+                console.error('❌ Error fetching user donations:', error);
+                res.status(500).json({ error: 'Internal server error' });
+            }
+        });
+
+        // Refund donation (Protected)
+        app.delete('/my-donations/:donationId/refund', authenticateToken, async (req, res) => {
+            try {
+                const { donationId } = req.params;
+                const userEmail = req.user.email;
+
+                console.log(`🔄 Processing refund for donation: ${donationId} by user: ${userEmail}`);
+
+                // Find the donation record
+                const donation = await donationRecordsCollection.findOne({
+                    _id: new ObjectId(donationId),
+                    donorEmail: userEmail
+                });
+
+                if (!donation) {
+                    return res.status(404).json({ error: 'Donation not found or not authorized' });
+                }
+
+                // Find the campaign
+                const campaign = await donationCollection.findOne({
+                    _id: new ObjectId(donation.donationId)
+                });
+
+                if (!campaign) {
+                    return res.status(404).json({ error: 'Campaign not found' });
+                }
+
+                // Check if campaign is still active (you can only refund from active campaigns)
+                if (campaign.status !== 'active') {
+                    return res.status(400).json({ error: 'Cannot refund from inactive campaigns' });
+                }
+
+                // Remove the donation record
+                await donationRecordsCollection.deleteOne({
+                    _id: new ObjectId(donationId),
+                    donorEmail: userEmail
+                });
+
+                // Update the campaign's raised amount and donation count
+                await donationCollection.updateOne(
+                    { _id: new ObjectId(donation.donationId) },
+                    { 
+                        $inc: { 
+                            raisedAmount: -parseFloat(donation.amount),
+                            donationsCount: -1
+                        }
+                    }
+                );
+
+                // If campaign was completed and now falls below the goal, change status back to active
+                const updatedCampaign = await donationCollection.findOne({ _id: new ObjectId(donation.donationId) });
+                if (updatedCampaign.status === 'completed' && updatedCampaign.raisedAmount < updatedCampaign.maxDonationAmount) {
+                    await donationCollection.updateOne(
+                        { _id: new ObjectId(donation.donationId) },
+                        { $set: { status: 'active' } }
+                    );
+                }
+
+                console.log(`✅ Refund processed successfully for donation: ${donationId}`);
+                res.json({ message: 'Donation refunded successfully' });
+            } catch (error) {
+                console.error('❌ Error processing refund:', error);
+                res.status(500).json({ error: 'Internal server error' });
+            }
+        });
+
+        // Create adoption request (Protected)
+        app.post('/adoption-requests', authenticateToken, async (req, res) => {
+            try {
+                const { petId, requesterName, requesterEmail, requesterPhone, requesterLocation } = req.body;
+                
+                // Validate required fields
+                if (!petId || !requesterName || !requesterEmail || !requesterPhone || !requesterLocation) {
+                    return res.status(400).json({ error: 'All fields are required' });
+                }
+
+                // Check if pet exists
+                const pet = await petCollection.findOne({ _id: new ObjectId(petId) });
+                if (!pet) {
+                    return res.status(404).json({ error: 'Pet not found' });
+                }
+
+                // Check if pet is already adopted
+                if (pet.adopted) {
+                    return res.status(400).json({ error: 'Pet is already adopted' });
+                }
+
+                // Check if user already has a pending request for this pet
+                const existingRequest = await db.collection('adoptionRequests').findOne({
+                    petId: petId,
+                    requesterEmail: requesterEmail,
+                    status: 'pending'
+                });
+
+                if (existingRequest) {
+                    return res.status(400).json({ error: 'You already have a pending adoption request for this pet' });
+                }
+
+                // Create adoption request
+                const adoptionRequest = {
+                    petId: petId,
+                    petName: pet.petName,
+                    petImage: pet.petImage,
+                    petOwnerEmail: pet.addedByEmail,
+                    petOwnerName: pet.addedByName,
+                    requesterEmail: requesterEmail,
+                    requesterName: requesterName,
+                    requesterPhone: requesterPhone,
+                    requesterLocation: requesterLocation,
+                    status: 'pending', // pending, accepted, rejected
+                    requestDate: new Date(),
+                    updatedAt: new Date()
+                };
+
+                const result = await db.collection('adoptionRequests').insertOne(adoptionRequest);
+                
+                if (result.insertedId) {
+                    console.log(`✅ Adoption request created for pet: ${pet.petName} by: ${requesterName}`);
+                    res.status(201).json({ 
+                        message: 'Adoption request submitted successfully',
+                        request: { ...adoptionRequest, _id: result.insertedId }
+                    });
+                } else {
+                    res.status(500).json({ error: 'Failed to create adoption request' });
+                }
+            } catch (error) {
+                console.error('❌ Error creating adoption request:', error);
+                res.status(500).json({ error: 'Internal server error' });
+            }
+        });
+
+        // Get adoption requests for pets owned by user (Protected)
+        app.get('/adoption-requests', authenticateToken, async (req, res) => {
+            try {
+                const userEmail = req.user.email;
+                console.log(`📊 Fetching adoption requests for pets owned by: ${userEmail}`);
+
+                // Get adoption requests for pets owned by this user
+                const adoptionRequests = await db.collection('adoptionRequests')
+                    .find({ petOwnerEmail: userEmail })
+                    .sort({ requestDate: -1 })
+                    .toArray();
+
+                console.log(`✅ Found ${adoptionRequests.length} adoption requests for user: ${userEmail}`);
+                res.json(adoptionRequests);
+            } catch (error) {
+                console.error('❌ Error fetching adoption requests:', error);
+                res.status(500).json({ error: 'Internal server error' });
+            }
+        });
+
+        // Update adoption request status (Protected)
+        app.patch('/adoption-requests/:requestId', authenticateToken, async (req, res) => {
+            try {
+                const { requestId } = req.params;
+                const { action } = req.body; // 'accept' or 'reject'
+                const userEmail = req.user.email;
+
+                if (!action || !['accept', 'reject'].includes(action)) {
+                    return res.status(400).json({ error: 'Invalid action. Must be "accept" or "reject"' });
+                }
+
+                console.log(`🔄 Processing adoption request ${action} for request: ${requestId} by user: ${userEmail}`);
+
+                // Find the adoption request
+                const adoptionRequest = await db.collection('adoptionRequests').findOne({
+                    _id: new ObjectId(requestId),
+                    petOwnerEmail: userEmail
+                });
+
+                if (!adoptionRequest) {
+                    return res.status(404).json({ error: 'Adoption request not found or not authorized' });
+                }
+
+                // Check if request is still pending
+                if (adoptionRequest.status !== 'pending') {
+                    return res.status(400).json({ error: 'Adoption request has already been processed' });
+                }
+
+                const newStatus = action === 'accept' ? 'accepted' : 'rejected';
+
+                // Update the adoption request
+                await db.collection('adoptionRequests').updateOne(
+                    { _id: new ObjectId(requestId) },
+                    { 
+                        $set: { 
+                            status: newStatus,
+                            updatedAt: new Date()
+                        }
+                    }
+                );
+
+                // If accepted, mark the pet as adopted and reject all other pending requests
+                if (action === 'accept') {
+                    // Update pet as adopted
+                    await petCollection.updateOne(
+                        { _id: new ObjectId(adoptionRequest.petId) },
+                        { 
+                            $set: { 
+                                adopted: true,
+                                adoptedBy: adoptionRequest.requesterEmail,
+                                adoptedByName: adoptionRequest.requesterName,
+                                adoptedDate: new Date()
+                            }
+                        }
+                    );
+
+                    // Reject all other pending requests for this pet
+                    await db.collection('adoptionRequests').updateMany(
+                        { 
+                            petId: adoptionRequest.petId,
+                            status: 'pending',
+                            _id: { $ne: new ObjectId(requestId) }
+                        },
+                        { 
+                            $set: { 
+                                status: 'rejected',
+                                updatedAt: new Date(),
+                                rejectionReason: 'Pet was adopted by another applicant'
+                            }
+                        }
+                    );
+                }
+
+                console.log(`✅ Adoption request ${action}ed successfully for request: ${requestId}`);
+                res.json({ 
+                    message: `Adoption request ${action}ed successfully`,
+                    status: newStatus
+                });
+            } catch (error) {
+                console.error('❌ Error updating adoption request:', error);
+                res.status(500).json({ error: 'Internal server error' });
+            }
+        });
+
+        // ===============================
         // EXISTING PET ROUTES
         // ===============================
 
@@ -780,14 +1070,24 @@ async function run() {
                     // Ensure all donations have the new field names
                     petName: donation.petName || donation.name,
                     petImage: donation.petImage || donation.image,
-                    maxDonationAmount: donation.maxDonationAmount || donation.maxDonation,
-                    raisedAmount: donation.raisedAmount || donation.donatedAmount || 0,
-                    lastDate: donation.lastDate || donation.date,
+                    maxDonationAmount: donation.maxDonationAmount || donation.target || donation.maxDonation,
+                    raisedAmount: donation.raisedAmount || donation.raised || donation.donatedAmount || 0,
+                    lastDate: donation.lastDate || donation.deadline || donation.date,
                     shortDescription: donation.shortDescription || donation.description,
                     longDescription: donation.longDescription || donation.description,
                     status: donation.status || 'active',
                     donationsCount: donation.donationsCount || 0,
-                    createdAt: donation.createdAt || donation.date
+                    donorsCount: donation.donationsCount || 0, // Frontend expects this
+                    createdAt: donation.createdAt || donation.date,
+                    // Add frontend-expected field names (prioritize the most recent/accurate data)
+                    title: donation.title || donation.petName || donation.name,
+                    image: donation.image || donation.petImage,
+                    target: donation.target || donation.maxDonationAmount || donation.maxDonation,
+                    raised: donation.raisedAmount || donation.raised || donation.donatedAmount || 0,
+                    maxDonation: donation.maxDonationAmount || donation.target || donation.maxDonation,
+                    donatedAmount: donation.raisedAmount || donation.raised || donation.donatedAmount || 0,
+                    deadline: donation.deadline || donation.lastDate || donation.date,
+                    description: donation.shortDescription || donation.description
                 }));
                 
                 res.json(transformedDonations);
@@ -815,15 +1115,25 @@ async function run() {
                         // Ensure all donations have the new field names
                         petName: donation.petName || donation.name,
                         petImage: donation.petImage || donation.image,
-                        maxDonationAmount: donation.maxDonationAmount || donation.maxDonation,
-                        raisedAmount: donation.raisedAmount || donation.donatedAmount || 0,
-                        lastDate: donation.lastDate || donation.date,
+                        maxDonationAmount: donation.maxDonationAmount || donation.target || donation.maxDonation,
+                        raisedAmount: donation.raisedAmount || donation.raised || donation.donatedAmount || 0,
+                        lastDate: donation.lastDate || donation.deadline || donation.date,
                         shortDescription: donation.shortDescription || donation.description,
                         longDescription: donation.longDescription || donation.description,
                         status: donation.status || 'active',
                         donationsCount: donation.donationsCount || recentDonations.length,
+                        donorsCount: donation.donationsCount || recentDonations.length, // Frontend expects this
                         createdAt: donation.createdAt || donation.date,
-                        recentDonations: recentDonations
+                        recentDonations: recentDonations,
+                        // Add frontend-expected field names (prioritize the most recent/accurate data)
+                        title: donation.title || donation.petName || donation.name,
+                        image: donation.image || donation.petImage,
+                        target: donation.target || donation.maxDonationAmount || donation.maxDonation,
+                        raised: donation.raisedAmount || donation.raised || donation.donatedAmount || 0,
+                        maxDonation: donation.maxDonationAmount || donation.target || donation.maxDonation,
+                        donatedAmount: donation.raisedAmount || donation.raised || donation.donatedAmount || 0,
+                        deadline: donation.deadline || donation.lastDate || donation.date,
+                        description: donation.shortDescription || donation.description
                     };
 
                     res.json(transformedDonation);
@@ -849,7 +1159,33 @@ async function run() {
                     .limit(3)
                     .toArray();
 
-                res.json(recommendations);
+                // Transform the recommendations to include frontend-expected field names
+                const transformedRecommendations = recommendations.map(donation => ({
+                    ...donation,
+                    // Ensure all donations have the new field names
+                    petName: donation.petName || donation.name,
+                    petImage: donation.petImage || donation.image,
+                    maxDonationAmount: donation.maxDonationAmount || donation.target || donation.maxDonation,
+                    raisedAmount: donation.raisedAmount || donation.raised || donation.donatedAmount || 0,
+                    lastDate: donation.lastDate || donation.deadline || donation.date,
+                    shortDescription: donation.shortDescription || donation.description,
+                    longDescription: donation.longDescription || donation.description,
+                    status: donation.status || 'active',
+                    donationsCount: donation.donationsCount || 0,
+                    donorsCount: donation.donationsCount || 0, // Frontend expects this
+                    createdAt: donation.createdAt || donation.date,
+                    // Add frontend-expected field names (prioritize the most recent/accurate data)
+                    title: donation.title || donation.petName || donation.name,
+                    image: donation.image || donation.petImage,
+                    target: donation.target || donation.maxDonationAmount || donation.maxDonation,
+                    raised: donation.raisedAmount || donation.raised || donation.donatedAmount || 0,
+                    maxDonation: donation.maxDonationAmount || donation.target || donation.maxDonation,
+                    donatedAmount: donation.raisedAmount || donation.raised || donation.donatedAmount || 0,
+                    deadline: donation.deadline || donation.lastDate || donation.date,
+                    description: donation.shortDescription || donation.description
+                }));
+
+                res.json(transformedRecommendations);
             } catch (error) {
                 console.error('❌ Error fetching recommended donations:', error);
                 res.status(500).json({ error: 'Internal server error' });
@@ -926,13 +1262,21 @@ async function run() {
 
                 await donationRecordsCollection.insertOne(donationRecord);
 
+                // Get unique donors count for this campaign
+                const uniqueDonors = await donationRecordsCollection.distinct('donorEmail', { 
+                    donationId: donationId 
+                });
+                const uniqueDonorsCount = uniqueDonors.length;
+
                 // Update the donation campaign's raised amount and count
                 const updateResult = await donationCollection.updateOne(
                     { _id: new ObjectId(donationId) },
                     { 
                         $inc: { 
-                            raisedAmount: parseFloat(amount),
-                            donationsCount: 1
+                            raisedAmount: parseFloat(amount)
+                        },
+                        $set: {
+                            donationsCount: uniqueDonorsCount
                         }
                     }
                 );
