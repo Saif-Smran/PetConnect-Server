@@ -60,6 +60,7 @@ async function run() {
         const donationCollection = db.collection('donationList');
         const donationRecordsCollection = db.collection('donationRecords');
         const usersCollection = db.collection('users');
+        const adoptionRequestsCollection = db.collection('adoptionRequests');
 
         // Firebase Authentication Middleware (moved inside run function)
         const authenticateToken = async (req, res, next) => {
@@ -612,6 +613,131 @@ async function run() {
                 res.json(validDonations);
             } catch (error) {
                 console.error('❌ Error fetching user donations:', error);
+                res.status(500).json({ error: 'Internal server error' });
+            }
+        });
+
+        // Get user dashboard statistics (Protected)
+        app.get('/user-stats', authenticateToken, async (req, res) => {
+            try {
+                const userEmail = req.user.email;
+                console.log(`📊 Fetching dashboard stats for user: ${userEmail}`);
+
+                // Get user's pets count
+                console.log(`🔍 Counting pets for user: ${userEmail} using addedByEmail field`);
+                const myPetsCount = await petCollection.countDocuments({ 
+                    addedByEmail: userEmail 
+                });
+                console.log(`✅ Found ${myPetsCount} pets for user: ${userEmail}`);
+
+                // Get user's donation campaigns count
+                console.log(`🔍 Counting campaigns for user: ${userEmail} using creatorEmail field`);
+                const myCampaignsCount = await donationCollection.countDocuments({ 
+                    creatorEmail: userEmail 
+                });
+                console.log(`✅ Found ${myCampaignsCount} campaigns for user: ${userEmail}`);
+
+                // Get user's total donations made
+                const userDonations = await donationRecordsCollection
+                    .find({ donorEmail: userEmail })
+                    .toArray();
+
+                const totalDonated = userDonations.reduce((sum, donation) => sum + (donation.amount || 0), 0);
+
+                // Get adoption requests for user's pets (with fallback for missing collection)
+                let adoptionRequests = [];
+                let pendingAdoptionRequests = 0;
+                let recentAdoptionRequests = 0;
+
+                try {
+                    adoptionRequests = await adoptionRequestsCollection
+                        .find({ petOwnerEmail: userEmail })
+                        .toArray();
+                    
+                    pendingAdoptionRequests = adoptionRequests.filter(request => request.status === 'pending').length;
+                    
+                    const recentAdoptionRequestsArray = await adoptionRequestsCollection
+                        .find({ petOwnerEmail: userEmail })
+                        .sort({ requestDate: -1 })
+                        .limit(5)
+                        .toArray();
+                    
+                    recentAdoptionRequests = recentAdoptionRequestsArray.length;
+                } catch (adoptionError) {
+                    console.log('ℹ️ Adoption requests collection not found or error:', adoptionError.message);
+                }
+
+                // Get active campaigns created by user
+                const activeCampaigns = await donationCollection.countDocuments({
+                    creatorEmail: userEmail,
+                    status: 'active'
+                });
+
+                // Get recent donations (last 5)
+                const recentDonations = await donationRecordsCollection
+                    .find({ donorEmail: userEmail })
+                    .sort({ date: -1 })
+                    .limit(5)
+                    .toArray();
+
+                const stats = {
+                    myPetsCount,
+                    myCampaignsCount,
+                    totalDonated,
+                    pendingAdoptionRequests,
+                    activeCampaigns,
+                    recentDonations: recentDonations.length,
+                    recentAdoptionRequests
+                };
+
+                console.log(`✅ Dashboard stats for ${userEmail}:`, stats);
+                res.json(stats);
+            } catch (error) {
+                console.error('❌ Error fetching user dashboard stats:', error);
+                res.status(500).json({ error: 'Internal server error' });
+            }
+        });
+
+        // Get user profile information (Protected)
+        app.get('/user-profile', authenticateToken, async (req, res) => {
+            try {
+                const userEmail = req.user.email;
+                const userUid = req.user.uid;
+                console.log(`📊 Fetching profile information for user: ${userEmail}`);
+
+                // Find user in database
+                const userProfile = await usersCollection.findOne({ 
+                    $or: [
+                        { email: userEmail },
+                        { uid: userUid }
+                    ]
+                });
+
+                if (!userProfile) {
+                    console.log(`❌ User profile not found for: ${userEmail}`);
+                    return res.status(404).json({ error: 'User profile not found' });
+                }
+
+                // Remove sensitive information
+                const { _id, ...profileData } = userProfile;
+
+                // Add additional computed fields
+                const profile = {
+                    ...profileData,
+                    isAdmin: profileData.role === 'admin',
+                    memberSince: profileData.createdAt || new Date(),
+                    lastLogin: profileData.updatedAt || new Date()
+                };
+
+                console.log(`✅ Profile data for ${userEmail}:`, {
+                    email: profile.email,
+                    role: profile.role,
+                    displayName: profile.displayName
+                });
+
+                res.json(profile);
+            } catch (error) {
+                console.error('❌ Error fetching user profile:', error);
                 res.status(500).json({ error: 'Internal server error' });
             }
         });

@@ -23,11 +23,11 @@ async function createAdminUser() {
         // Create a sample admin user
         // Note: In a real application, this would be created through proper registration
         const adminUser = {
-            uid: 'admin-seed-' + Date.now(),
-            email: 'admin@petconnect.com',
+            uid: 'uagRE6mx2IP5wVAnm3UDwmezWzo2',
+            email: 'hosain@gmail.com',
             displayName: 'PetConnect Admin',
             photoURL: '',
-            provider: 'manual',
+            provider: 'password',
             role: 'admin',
             isFirstTime: false,
             createdAt: new Date(),
