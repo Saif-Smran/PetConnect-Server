@@ -248,6 +248,7 @@ async function run() {
                         displayName: 1,
                         photoURL: 1,
                         role: 1,
+                        banned: 1,
                         createdAt: 1
                     }
                 }).toArray();
@@ -313,6 +314,63 @@ async function run() {
             } catch (error) {
                 console.error('❌ Error demoting user:', error);
                 res.status(500).json({ error: 'Error demoting user' });
+            }
+        });
+
+        // Ban user (Admin only)
+        app.patch('/auth/users/:uid/ban', authenticateToken, requireAdmin, async (req, res) => {
+            try {
+                const { uid } = req.params;
+
+                // Prevent banning yourself
+                if (uid === req.user.uid) {
+                    return res.status(400).json({ error: 'Cannot ban yourself' });
+                }
+
+                const result = await usersCollection.updateOne(
+                    { uid },
+                    {
+                        $set: {
+                            banned: true,
+                            updatedAt: new Date()
+                        }
+                    }
+                );
+
+                if (result.matchedCount === 0) {
+                    return res.status(404).json({ error: 'User not found' });
+                }
+
+                res.json({ success: true, message: 'User banned successfully' });
+            } catch (error) {
+                console.error('❌ Error banning user:', error);
+                res.status(500).json({ error: 'Error banning user' });
+            }
+        });
+
+        // Unban user (Admin only)
+        app.patch('/auth/users/:uid/unban', authenticateToken, requireAdmin, async (req, res) => {
+            try {
+                const { uid } = req.params;
+
+                const result = await usersCollection.updateOne(
+                    { uid },
+                    {
+                        $set: {
+                            banned: false,
+                            updatedAt: new Date()
+                        }
+                    }
+                );
+
+                if (result.matchedCount === 0) {
+                    return res.status(404).json({ error: 'User not found' });
+                }
+
+                res.json({ success: true, message: 'User unbanned successfully' });
+            } catch (error) {
+                console.error('❌ Error unbanning user:', error);
+                res.status(500).json({ error: 'Error unbanning user' });
             }
         });
 
@@ -563,6 +621,92 @@ async function run() {
         });
 
         // ===============================
+        // ADMIN DONATION MANAGEMENT
+        // ===============================
+
+        // Admin: Pause donation campaign
+        app.put('/admin/donations/:id/pause', authenticateToken, requireAdmin, async (req, res) => {
+            try {
+                const { id } = req.params;
+                
+                if (!ObjectId.isValid(id)) {
+                    return res.status(400).json({ error: 'Invalid campaign ID' });
+                }
+
+                const result = await donationCollection.updateOne(
+                    { _id: new ObjectId(id) },
+                    { 
+                        $set: { 
+                            status: 'paused',
+                            updatedAt: new Date()
+                        } 
+                    }
+                );
+
+                if (result.modifiedCount > 0) {
+                    res.json({ message: 'Campaign paused successfully', status: 'paused' });
+                } else {
+                    res.status(404).json({ error: 'Campaign not found' });
+                }
+            } catch (error) {
+                console.error('❌ Error pausing campaign:', error);
+                res.status(500).json({ error: 'Internal server error' });
+            }
+        });
+
+        // Admin: Resume donation campaign
+        app.put('/admin/donations/:id/resume', authenticateToken, requireAdmin, async (req, res) => {
+            try {
+                const { id } = req.params;
+                
+                if (!ObjectId.isValid(id)) {
+                    return res.status(400).json({ error: 'Invalid campaign ID' });
+                }
+
+                const result = await donationCollection.updateOne(
+                    { _id: new ObjectId(id) },
+                    { 
+                        $set: { 
+                            status: 'active',
+                            updatedAt: new Date()
+                        } 
+                    }
+                );
+
+                if (result.modifiedCount > 0) {
+                    res.json({ message: 'Campaign resumed successfully', status: 'active' });
+                } else {
+                    res.status(404).json({ error: 'Campaign not found' });
+                }
+            } catch (error) {
+                console.error('❌ Error resuming campaign:', error);
+                res.status(500).json({ error: 'Internal server error' });
+            }
+        });
+
+        // Admin: Delete donation campaign
+        app.delete('/admin/donations/:id', authenticateToken, requireAdmin, async (req, res) => {
+            try {
+                const { id } = req.params;
+                
+                if (!ObjectId.isValid(id)) {
+                    return res.status(400).json({ error: 'Invalid campaign ID' });
+                }
+
+                const result = await donationCollection.deleteOne({ _id: new ObjectId(id) });
+
+                if (result.deletedCount > 0) {
+                    res.json({ message: 'Campaign deleted successfully' });
+                } else {
+                    res.status(404).json({ error: 'Campaign not found' });
+                }
+            } catch (error) {
+                console.error('❌ Error deleting campaign:', error);
+                res.status(500).json({ error: 'Internal server error' });
+            }
+        });
+
+        // ===============================
         // MY DONATIONS & ADOPTION REQUESTS
         // ===============================
 
@@ -617,6 +761,92 @@ async function run() {
             }
         });
 
+        // Get admin dashboard statistics (Admin only)
+        app.get('/admin/stats', authenticateToken, requireAdmin, async (req, res) => {
+            try {
+                console.log('📊 Fetching admin dashboard stats...');
+
+                // Get total users count
+                const totalUsers = await usersCollection.countDocuments();
+
+                // Get total pets count
+                const totalPets = await petCollection.countDocuments();
+
+                // Get total donation campaigns count
+                const totalDonations = await donationCollection.countDocuments();
+
+                // Get total raised amount across all campaigns
+                const allCampaigns = await donationCollection.find().toArray();
+                const totalRaised = allCampaigns.reduce((sum, campaign) => 
+                    sum + (campaign.raisedAmount || 0), 0);
+
+                // Get recent users (last 5)
+                const recentUsers = await usersCollection
+                    .find({}, { 
+                        projection: { 
+                            displayName: 1, 
+                            email: 1, 
+                            photoURL: 1, 
+                            createdAt: 1, 
+                            role: 1 
+                        } 
+                    })
+                    .sort({ createdAt: -1 })
+                    .limit(5)
+                    .toArray();
+
+                // Get recent pets (last 5)
+                const recentPets = await petCollection
+                    .find({}, { 
+                        projection: { 
+                            name: 1, 
+                            breed: 1, 
+                            image: 1, 
+                            createdAt: 1, 
+                            adopted: 1,
+                            addedByEmail: 1
+                        } 
+                    })
+                    .sort({ createdAt: -1 })
+                    .limit(5)
+                    .toArray();
+
+                // Get recent donation campaigns (last 5)
+                const recentDonations = await donationCollection
+                    .find({}, { 
+                        projection: { 
+                            petName: 1, 
+                            petImage: 1, 
+                            maxDonationAmount: 1, 
+                            raisedAmount: 1, 
+                            createdAt: 1, 
+                            status: 1,
+                            creatorName: 1,
+                            creatorEmail: 1
+                        } 
+                    })
+                    .sort({ createdAt: -1 })
+                    .limit(5)
+                    .toArray();
+
+                const stats = {
+                    totalUsers,
+                    totalPets,
+                    totalDonations,
+                    totalRaised,
+                    recentUsers,
+                    recentPets,
+                    recentDonations
+                };
+
+                console.log('✅ Admin dashboard stats:', stats);
+                res.json(stats);
+            } catch (error) {
+                console.error('❌ Error fetching admin dashboard stats:', error);
+                res.status(500).json({ error: 'Internal server error' });
+            }
+        });
+
         // Get user dashboard statistics (Protected)
         app.get('/user-stats', authenticateToken, async (req, res) => {
             try {
@@ -624,18 +854,14 @@ async function run() {
                 console.log(`📊 Fetching dashboard stats for user: ${userEmail}`);
 
                 // Get user's pets count
-                console.log(`🔍 Counting pets for user: ${userEmail} using addedByEmail field`);
                 const myPetsCount = await petCollection.countDocuments({ 
-                    addedByEmail: userEmail 
+                    createdByEmail: userEmail 
                 });
-                console.log(`✅ Found ${myPetsCount} pets for user: ${userEmail}`);
 
                 // Get user's donation campaigns count
-                console.log(`🔍 Counting campaigns for user: ${userEmail} using creatorEmail field`);
                 const myCampaignsCount = await donationCollection.countDocuments({ 
                     creatorEmail: userEmail 
                 });
-                console.log(`✅ Found ${myCampaignsCount} campaigns for user: ${userEmail}`);
 
                 // Get user's total donations made
                 const userDonations = await donationRecordsCollection
@@ -694,50 +920,6 @@ async function run() {
                 res.json(stats);
             } catch (error) {
                 console.error('❌ Error fetching user dashboard stats:', error);
-                res.status(500).json({ error: 'Internal server error' });
-            }
-        });
-
-        // Get user profile information (Protected)
-        app.get('/user-profile', authenticateToken, async (req, res) => {
-            try {
-                const userEmail = req.user.email;
-                const userUid = req.user.uid;
-                console.log(`📊 Fetching profile information for user: ${userEmail}`);
-
-                // Find user in database
-                const userProfile = await usersCollection.findOne({ 
-                    $or: [
-                        { email: userEmail },
-                        { uid: userUid }
-                    ]
-                });
-
-                if (!userProfile) {
-                    console.log(`❌ User profile not found for: ${userEmail}`);
-                    return res.status(404).json({ error: 'User profile not found' });
-                }
-
-                // Remove sensitive information
-                const { _id, ...profileData } = userProfile;
-
-                // Add additional computed fields
-                const profile = {
-                    ...profileData,
-                    isAdmin: profileData.role === 'admin',
-                    memberSince: profileData.createdAt || new Date(),
-                    lastLogin: profileData.updatedAt || new Date()
-                };
-
-                console.log(`✅ Profile data for ${userEmail}:`, {
-                    email: profile.email,
-                    role: profile.role,
-                    displayName: profile.displayName
-                });
-
-                res.json(profile);
-            } catch (error) {
-                console.error('❌ Error fetching user profile:', error);
                 res.status(500).json({ error: 'Internal server error' });
             }
         });
@@ -1170,6 +1352,41 @@ async function run() {
                     res.json({ message: 'Pet deleted successfully' });
                 } else {
                     res.status(404).json({ error: 'Pet not found or not authorized' });
+                }
+            } catch (error) {
+                console.error('❌ Error deleting pet:', error);
+                res.status(500).json({ error: 'Internal server error' });
+            }
+        });
+
+        // Admin API to update any pet (Admin only)
+        app.put('/admin/pets/:id', authenticateToken, requireAdmin, async (req, res) => {
+            const id = req.params.id;
+            const updates = req.body;
+
+            try {
+                const result = await petCollection.updateOne({ _id: new ObjectId(id) }, { $set: updates });
+                if (result.modifiedCount > 0) {
+                    res.json({ message: 'Pet updated successfully' });
+                } else {
+                    res.status(404).json({ error: 'Pet not found' });
+                }
+            } catch (error) {
+                console.error('❌ Error updating pet:', error);
+                res.status(500).json({ error: 'Internal server error' });
+            }
+        });
+
+        // Admin API to delete any pet (Admin only)
+        app.delete('/admin/pets/:id', authenticateToken, requireAdmin, async (req, res) => {
+            const id = req.params.id;
+
+            try {
+                const result = await petCollection.deleteOne({ _id: new ObjectId(id) });
+                if (result.deletedCount > 0) {
+                    res.json({ message: 'Pet deleted successfully' });
+                } else {
+                    res.status(404).json({ error: 'Pet not found' });
                 }
             } catch (error) {
                 console.error('❌ Error deleting pet:', error);
