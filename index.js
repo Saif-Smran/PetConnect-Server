@@ -33,7 +33,7 @@ const app = express();
 const port = process.env.PORT || 3000;
 
 app.use(cors({
-  origin: ['https://pet-connect-6d036.web.app'],
+  origin: ['https://pet-connect-6d036.web.app', 'http://localhost:5173'],
   methods: ['GET', 'POST', 'PUT', 'DELETE'],
   credentials: true
 }));
