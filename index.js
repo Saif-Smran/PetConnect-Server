@@ -52,8 +52,8 @@ const client = new MongoClient(uri);
 async function run() {
     try {
         // Connect the client
-        await client.connect();
-        console.log('✅ Connected to MongoDB');
+        // await client.connect();
+        // console.log('✅ Connected to MongoDB');
 
         const db = client.db('PetConnect');
         const petCollection = db.collection('petList');
@@ -64,17 +64,17 @@ async function run() {
 
         // Firebase Authentication Middleware (moved inside run function)
         const authenticateToken = async (req, res, next) => {
-            console.log('🔍 Authenticating request to:', req.method, req.path);
+            // console.log('🔍 Authenticating request to:', req.method, req.path);
             
             const authHeader = req.headers['authorization'];
             const token = authHeader && authHeader.split(' ')[1];
 
-            console.log('🔍 Auth attempt:', {
-                hasAuthHeader: !!authHeader,
-                tokenLength: token ? token.length : 0,
-                tokenPreview: token ? token.substring(0, 20) + '...' : 'none',
-                userAgent: req.headers['user-agent']
-            });
+            // console.log('🔍 Auth attempt:', {
+            //     hasAuthHeader: !!authHeader,
+            //     tokenLength: token ? token.length : 0,
+            //     tokenPreview: token ? token.substring(0, 20) + '...' : 'none',
+            //     userAgent: req.headers['user-agent']
+            // });
 
             if (!token) {
                 console.log('❌ No token provided');
@@ -83,26 +83,26 @@ async function run() {
 
             try {
                 // Verify Firebase ID token
-                console.log('🔐 Verifying Firebase token...');
+                // console.log('🔐 Verifying Firebase token...');
                 const decodedToken = await admin.auth().verifyIdToken(token);
-                console.log('✅ Token verified successfully:', {
-                    uid: decodedToken.uid,
-                    email: decodedToken.email,
-                    name: decodedToken.name,
-                    aud: decodedToken.aud,
-                    iss: decodedToken.iss,
-                    auth_time: decodedToken.auth_time,
-                    exp: decodedToken.exp
-                });
+                // console.log('✅ Token verified successfully:', {
+                //     uid: decodedToken.uid,
+                //     email: decodedToken.email,
+                //     name: decodedToken.name,
+                //     aud: decodedToken.aud,
+                //     iss: decodedToken.iss,
+                //     auth_time: decodedToken.auth_time,
+                //     exp: decodedToken.exp
+                // });
 
                 // Get user from database to include role information
                 const user = await usersCollection.findOne({ uid: decodedToken.uid });
-                console.log('👤 User from database:', user ? {
-                    uid: user.uid,
-                    email: user.email,
-                    role: user.role,
-                    displayName: user.displayName
-                } : 'not found');
+                // console.log('👤 User from database:', user ? {
+                //     uid: user.uid,
+                //     email: user.email,
+                //     role: user.role,
+                //     displayName: user.displayName
+                // } : 'not found');
 
                 req.user = {
                     uid: decodedToken.uid,
@@ -111,7 +111,7 @@ async function run() {
                     role: user?.role || 'user'
                 };
 
-                console.log('✅ Request user set:', req.user);
+                // console.log('✅ Request user set:', req.user);
                 next();
             } catch (error) {
                 console.error('❌ Error verifying Firebase token:', error.message);
@@ -169,7 +169,7 @@ async function run() {
                     };
 
                     await usersCollection.insertOne(user);
-                    console.log(`✅ New user created: ${email}`);
+                    // console.log(`✅ New user created: ${email}`);
                 } else {
                     // Update existing user info if needed
                     const updateData = {
@@ -412,7 +412,7 @@ async function run() {
                     longDescription
                 } = req.body;
 
-                console.log('📝 Creating donation campaign:', { petName, maxDonationAmount, lastDate });
+                // console.log('📝 Creating donation campaign:', { petName, maxDonationAmount, lastDate });
 
                 // Validate required fields
                 if (!petName || !petImage || !maxDonationAmount || !lastDate || !shortDescription || !longDescription) {
@@ -463,7 +463,7 @@ async function run() {
                     .sort({ createdAt: -1 })
                     .toArray();
 
-                console.log(`✅ Found ${campaigns.length} campaigns for user: ${req.user.email}`);
+                // console.log(`✅ Found ${campaigns.length} campaigns for user: ${req.user.email}`);
                 res.json(campaigns);
             } catch (error) {
                 console.error('❌ Error fetching user campaigns:', error);
@@ -714,7 +714,7 @@ async function run() {
         app.get('/my-donations', authenticateToken, async (req, res) => {
             try {
                 const userEmail = req.user.email;
-                console.log(`📊 Fetching donations for user: ${userEmail}`);
+                // console.log(`📊 Fetching donations for user: ${userEmail}`);
 
                 // Get donations made by this user
                 const userDonations = await donationRecordsCollection
@@ -722,7 +722,7 @@ async function run() {
                     .sort({ date: -1 })
                     .toArray();
 
-                console.log(`✅ Found ${userDonations.length} donations for user: ${userEmail}`);
+                // console.log(`✅ Found ${userDonations.length} donations for user: ${userEmail}`);
 
                 // Get campaign details for each donation
                 const donationsWithCampaigns = await Promise.all(
@@ -764,7 +764,7 @@ async function run() {
         // Get admin dashboard statistics (Admin only)
         app.get('/admin/stats', authenticateToken, requireAdmin, async (req, res) => {
             try {
-                console.log('📊 Fetching admin dashboard stats...');
+                // console.log('📊 Fetching admin dashboard stats...');
 
                 // Get total users count
                 const totalUsers = await usersCollection.countDocuments();
@@ -839,7 +839,7 @@ async function run() {
                     recentDonations
                 };
 
-                console.log('✅ Admin dashboard stats:', stats);
+                // console.log('✅ Admin dashboard stats:', stats);
                 res.json(stats);
             } catch (error) {
                 console.error('❌ Error fetching admin dashboard stats:', error);
@@ -851,7 +851,7 @@ async function run() {
         app.get('/user-stats', authenticateToken, async (req, res) => {
             try {
                 const userEmail = req.user.email;
-                console.log(`📊 Fetching dashboard stats for user: ${userEmail}`);
+                // console.log(`📊 Fetching dashboard stats for user: ${userEmail}`);
 
                 // Get user's pets count
                 const myPetsCount = await petCollection.countDocuments({ 
@@ -982,7 +982,7 @@ async function run() {
                     );
                 }
 
-                console.log(`✅ Refund processed successfully for donation: ${donationId}`);
+                // console.log(`✅ Refund processed successfully for donation: ${donationId}`);
                 res.json({ message: 'Donation refunded successfully' });
             } catch (error) {
                 console.error('❌ Error processing refund:', error);
@@ -1041,7 +1041,7 @@ async function run() {
                 const result = await db.collection('adoptionRequests').insertOne(adoptionRequest);
                 
                 if (result.insertedId) {
-                    console.log(`✅ Adoption request created for pet: ${pet.petName} by: ${requesterName}`);
+                    // console.log(`✅ Adoption request created for pet: ${pet.petName} by: ${requesterName}`);
                     res.status(201).json({ 
                         message: 'Adoption request submitted successfully',
                         request: { ...adoptionRequest, _id: result.insertedId }
@@ -1059,7 +1059,7 @@ async function run() {
         app.get('/adoption-requests', authenticateToken, async (req, res) => {
             try {
                 const userEmail = req.user.email;
-                console.log(`📊 Fetching adoption requests for pets owned by: ${userEmail}`);
+                // console.log(`📊 Fetching adoption requests for pets owned by: ${userEmail}`);
 
                 // Get adoption requests for pets owned by this user
                 const adoptionRequests = await db.collection('adoptionRequests')
@@ -1067,7 +1067,7 @@ async function run() {
                     .sort({ requestDate: -1 })
                     .toArray();
 
-                console.log(`✅ Found ${adoptionRequests.length} adoption requests for user: ${userEmail}`);
+                // console.log(`✅ Found ${adoptionRequests.length} adoption requests for user: ${userEmail}`);
                 res.json(adoptionRequests);
             } catch (error) {
                 console.error('❌ Error fetching adoption requests:', error);
@@ -1086,7 +1086,7 @@ async function run() {
                     return res.status(400).json({ error: 'Invalid action. Must be "accept" or "reject"' });
                 }
 
-                console.log(`🔄 Processing adoption request ${action} for request: ${requestId} by user: ${userEmail}`);
+                // console.log(`🔄 Processing adoption request ${action} for request: ${requestId} by user: ${userEmail}`);
 
                 // Find the adoption request
                 const adoptionRequest = await db.collection('adoptionRequests').findOne({
@@ -1148,7 +1148,7 @@ async function run() {
                     );
                 }
 
-                console.log(`✅ Adoption request ${action}ed successfully for request: ${requestId}`);
+                // console.log(`✅ Adoption request ${action}ed successfully for request: ${requestId}`);
                 res.json({ 
                     message: `Adoption request ${action}ed successfully`,
                     status: newStatus
@@ -1175,7 +1175,7 @@ async function run() {
                     longDescription,
                     petImage
                 } = req.body;
-                console.log(`Received pet data: ${JSON.stringify(req.body)}`);
+                // console.log(`Received pet data: ${JSON.stringify(req.body)}`);
 
                 // Validate required fields
                 if (!petName || !petAge || !petCategory || !petLocation || !shortDescription || !longDescription || !petImage) {
@@ -1230,7 +1230,7 @@ async function run() {
                     ];
                 }
 
-                console.log('🔍 Pets filter:', JSON.stringify(filter, null, 2));
+                // console.log('🔍 Pets filter:', JSON.stringify(filter, null, 2));
 
                 let cursor = petCollection.find(filter).sort({ dateAdded: -1 });
 
@@ -1238,7 +1238,7 @@ async function run() {
                 if (limit > 0) cursor = cursor.limit(limit);
 
                 const pets = await cursor.toArray();
-                console.log(`📊 Found ${pets.length} pets with filter:`, JSON.stringify(filter, null, 2));
+                // console.log(`📊 Found ${pets.length} pets with filter:`, JSON.stringify(filter, null, 2));
                 
                 // Transform old pets to new format for consistency
                 const transformedPets = pets.map(pet => ({
@@ -1262,16 +1262,16 @@ async function run() {
 
         // API to get pet list by email (Protected) - MOVED BEFORE /pets/:id
         app.get('/pets/my-pets', authenticateToken, async (req, res) => {
-            console.log('🔍 /pets/my-pets endpoint hit');
-            console.log('🔍 Request headers:', req.headers);
-            console.log('🔍 Authenticated user:', req.user);
-            console.log('🔍 Fetching pets for user:', req.user.email);
+            // console.log('🔍 /pets/my-pets endpoint hit');
+            // console.log('🔍 Request headers:', req.headers);
+            // console.log('🔍 Authenticated user:', req.user);
+            // console.log('🔍 Fetching pets for user:', req.user.email);
             
             const email = req.user.email;
             try {
                 const pets = await petCollection.find({ addedByEmail: email }).toArray();
-                console.log('✅ Found pets:', pets.length);
-                console.log('✅ Pet data:', pets.map(p => ({ id: p._id, name: p.petName || p.name, email: p.addedByEmail })));
+                // console.log('✅ Found pets:', pets.length);
+                // console.log('✅ Pet data:', pets.map(p => ({ id: p._id, name: p.petName || p.name, email: p.addedByEmail })));
                 
                 // Transform old pets to new format for consistency
                 const transformedPets = pets.map(pet => ({
@@ -1744,7 +1744,7 @@ async function run() {
 
         // Test endpoint to verify client-server communication
         app.get('/test-connection', (req, res) => {
-            console.log('🔍 Test connection endpoint hit');
+            // console.log('🔍 Test connection endpoint hit');
             res.json({ message: 'Connection successful', timestamp: new Date() });
         });
 
