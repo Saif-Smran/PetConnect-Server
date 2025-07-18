@@ -32,7 +32,11 @@ if (process.env.STRIPE_SECRET_KEY) {
 const app = express();
 const port = process.env.PORT || 3000;
 
-app.use(cors());
+app.use(cors({
+  origin: ['https://pet-connect-6d036.web.app'],
+  methods: ['GET', 'POST', 'PUT', 'DELETE'],
+  credentials: true
+}));
 app.use(express.json());
 
 
